@@ -77,6 +77,17 @@ export const RECONNECT_BASE_MS = 1_000;
 export const RECONNECT_MAX_MS = 60_000;
 /** How long a call's view waits for its tool_result before it is dropped. */
 const PENDING_UI_TTL_MS = 10 * 60_000;
+/**
+ * The per-tool `_meta` key Claude Code reads to keep one tool of an always-loaded
+ * MCP server behind its tool search (`false`) or always in the request (`true`).
+ * The bridge's own MCP server is registered with `alwaysLoad` (cli-config.ts),
+ * so without this key every upstream tool, a whole remote server's worth, is sent
+ * in full on every request. That made the tool definitions the largest part of a
+ * fresh session, and any change to one of them (a server adding a tool, or editing
+ * a description) rewrote the whole prompt cache on the next turn. A deferred tool
+ * is announced by name only, and a change to it does not touch the cached prefix.
+ */
+export const ALWAYS_LOAD_META = 'anthropic/alwaysLoad';
 
 /** Where a value comes from, instead of the value itself. */
 export type SecretRef =
@@ -97,6 +108,12 @@ interface UpstreamCommon {
    * tools/list_changed; otherwise 5000 to 86400000.
    */
   tools_refresh_ms?: number;
+  /**
+   * Whether Claude loads this server's tools into every request (true) or keeps
+   * them behind its tool search until the model asks for one (false, the default).
+   * See ALWAYS_LOAD_META.
+   */
+  always_load?: boolean;
 }
 
 export type UpstreamConfig =
@@ -230,6 +247,11 @@ export function parseUpstreamConfig(doc: unknown): Record<string, UpstreamConfig
       }
       common.tools_refresh_ms = tr;
     }
+    const al = c['always_load'];
+    if (al !== undefined) {
+      if (typeof al !== 'boolean') throw new Error(`${where}: always_load must be true or false`);
+      common.always_load = al;
+    }
 
     if (c['auth'] !== undefined && c['auth'] !== 'oauth') throw new Error(`${where}: auth must be "oauth" or absent`);
     if (c['oauth'] !== undefined && c['auth'] !== 'oauth') throw new Error(`${where}: "oauth" needs "auth": "oauth"`);
@@ -318,6 +340,17 @@ function resourceUriOf(meta: unknown): string | null {
 }
 
 /** Spec default when absent: ["model", "app"]. */
+/**
+ * A tool's `_meta` with the loading choice added. The server's own per-tool value
+ * wins: it knows its tools best. Otherwise `always_load` decides; deferred is the
+ * default, and only `true` leaves the key out (the bridge server is always-loaded).
+ */
+export function withLoading(meta: Record<string, unknown> | undefined, alwaysLoad: boolean): Record<string, unknown> | undefined {
+  if (meta && typeof meta[ALWAYS_LOAD_META] === 'boolean') return meta;
+  if (alwaysLoad) return meta;
+  return { ...(meta ?? {}), [ALWAYS_LOAD_META]: false };
+}
+
 export function visibility(meta: unknown): string[] {
   const v = (meta as { ui?: { visibility?: unknown } } | undefined)?.ui?.visibility;
   return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : ['model', 'app'];
@@ -697,13 +730,16 @@ export class UpstreamHub {
 
   /** The tools the MODEL sees, namespaced. A tool only for its app ("visibility": ["app"]) is left out. */
   definitions(): ToolDefinition[] {
-    return this.allTools()
+    return [...this.conns.values()].filter((c) => !c.needsAuth).flatMap((c) => c.tools
       .filter((t) => visibility(t._meta).includes('model'))
-      .map((t) => ({
-        name: `${t.server}${UPSTREAM_SEPARATOR}${t.name}`,
-        description: t.description ?? '',
-        parameters: t.inputSchema ?? { type: 'object', properties: {} },
-        ...(t._meta ? { _meta: t._meta } : {}),
+      .map((t) => {
+        const meta = withLoading(t._meta, c.cfg.always_load === true);
+        return {
+          name: `${t.server}${UPSTREAM_SEPARATOR}${t.name}`,
+          description: t.description ?? '',
+          parameters: t.inputSchema ?? { type: 'object', properties: {} },
+          ...(meta ? { _meta: meta } : {}),
+        };
       }));
   }
 

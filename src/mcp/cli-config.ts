@@ -59,6 +59,8 @@ export function writeClaudeMcpConfig(conn: McpConnection): string {
         // deferred tool costs one extra model round trip (ToolSearch, then
         // the call) per turn. Claude Code 2.1.121+ supports the per-server
         // `alwaysLoad` option (see its changelog); older versions ignore it.
+        // Upstream servers' tools opt out per tool (ALWAYS_LOAD_META in
+        // upstream.ts): a whole remote server is too much to send every time.
         alwaysLoad: true,
       },
     },

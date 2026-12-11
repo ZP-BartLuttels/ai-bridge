@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import {
-  UpstreamHub, UpstreamError, parseUpstreamConfig, visibility,
+  UpstreamHub, UpstreamError, parseUpstreamConfig, visibility, withLoading,
   type UpstreamConfig, type SecretResolver,
 } from '../../src/mcp/upstream.js';
 import { makeServer, VIEW_URI, LISTED_URI, VIEW_UI, LISTED_UI } from './fixtures/upstream-server.mjs';
@@ -57,6 +57,13 @@ describe('parseUpstreamConfig', () => {
     expect(parseUpstreamConfig({ a: { command: 'x', tools_refresh_ms: 86_400_000 } })['a']).toMatchObject({ tools_refresh_ms: 86_400_000 });
   });
 
+  it('reads always_load and refuses anything but a boolean', () => {
+    expect(parseUpstreamConfig({ a: { command: 'x', always_load: true } })['a']).toMatchObject({ always_load: true });
+    expect(parseUpstreamConfig({ a: { url: 'https://h/mcp', always_load: false } })['a']).toMatchObject({ always_load: false });
+    expect(parseUpstreamConfig({ a: { command: 'x' } })['a']).not.toHaveProperty('always_load');
+    expect(() => parseUpstreamConfig({ a: { command: 'x', always_load: 'false' } })).toThrow(/always_load must be true or false/);
+  });
+
   it('keeps env/vault references and literal non-secrets', () => {
     const cfg = parseUpstreamConfig({ mcpServers: {
       gh: { url: 'https://h/mcp', headers: { Authorization: { env: 'GH_TOKEN', prefix: 'Bearer ' }, 'X-Org': 'acme' } },
@@ -84,6 +91,23 @@ describe('parseUpstreamConfig', () => {
   });
 });
 
+describe('withLoading', () => {
+  it('defers a tool by default, keeping the rest of its _meta', () => {
+    expect(withLoading(undefined, false)).toEqual({ 'anthropic/alwaysLoad': false });
+    expect(withLoading({ ui: { resourceUri: 'ui://x' } }, false)).toEqual({ ui: { resourceUri: 'ui://x' }, 'anthropic/alwaysLoad': false });
+  });
+
+  it('leaves the tool as it is when the server is to be always loaded', () => {
+    expect(withLoading(undefined, true)).toBeUndefined();
+    expect(withLoading({ ui: { resourceUri: 'ui://x' } }, true)).toEqual({ ui: { resourceUri: 'ui://x' } });
+  });
+
+  it("lets the server's own per-tool choice win", () => {
+    expect(withLoading({ 'anthropic/alwaysLoad': true }, false)).toEqual({ 'anthropic/alwaysLoad': true });
+    expect(withLoading({ 'anthropic/alwaysLoad': false }, true)).toEqual({ 'anthropic/alwaysLoad': false });
+  });
+});
+
 describe('visibility', () => {
   it('defaults to model and app, per spec', () => {
     expect(visibility(undefined)).toEqual(['model', 'app']);
@@ -105,9 +129,22 @@ describe('UpstreamHub over stdio', () => {
     expect(names).toContain('fx__model_only');
     expect(names).toContain('fx__plain');
     expect(names).not.toContain('fx__app_only');
-    expect(defs.find((d) => d.name === 'fx__show')!._meta).toEqual({ ui: { resourceUri: VIEW_URI } });
+    expect(defs.find((d) => d.name === 'fx__show')!._meta).toEqual({ ui: { resourceUri: VIEW_URI }, 'anthropic/alwaysLoad': false });
     expect(hub.owns('fx__app_only')).toBe(false);
     await expect(hub.callFromModel('fx__app_only', {})).rejects.toMatchObject({ code: 'refused' });
+  });
+
+  it('marks every offered tool deferred unless the server is set to always_load', async () => {
+    hub = new UpstreamHub({ fx: stdio() });
+    await hub.start();
+    expect(hub.definitions().every((d) => d._meta?.['anthropic/alwaysLoad'] === false)).toBe(true);
+    await hub.close();
+
+    hub = new UpstreamHub({ fx: stdio({ always_load: true } as Partial<UpstreamConfig>) });
+    await hub.start();
+    const defs = hub.definitions();
+    expect(defs.some((d) => d._meta !== undefined && 'anthropic/alwaysLoad' in d._meta)).toBe(false);
+    expect(defs.find((d) => d.name === 'fx__show')!._meta).toEqual({ ui: { resourceUri: VIEW_URI } });
   });
 
   it('gives the model text only and keeps the whole result for the host, once, by the provider call id', async () => {

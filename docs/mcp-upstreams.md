@@ -57,6 +57,7 @@ servers is accepted too):
 | `timeout_ms` | both | Per request (a tool call, a resource read). Default `60000`. |
 | `connect_timeout_ms` | both | Starting and initializing. Default `30000`. |
 | `tools_refresh_ms` | both | **Milliseconds** (`60000` = one minute). While connected, the server's tool list is re-read in the background this often, so tools it added or withdrew (for example after a permission change) show without a reconnect: in the first turn after the next read, so up to one interval later. No turn waits for it; a failed read keeps the stored list and is tried again next time. For servers that decide per user which tools they offer and never send `tools/list_changed`. Default `60000`; `0` = only on connect and on `tools/list_changed`; otherwise `5000` (5 seconds) to `86400000` (1 day), anything else is refused at start. |
+| `always_load` | both | `true` to send this server's tools to Claude in full on every request. Default `false`: each tool is marked `_meta["anthropic/alwaysLoad"] = false`, so Claude announces it by name and loads it through its tool search when the model wants it. A remote server can offer a hundred tools or more, which as full definitions were the largest part of a new session, and any change to one of them (a tool added, a description edited) rewrote the whole prompt cache on the next turn; a deferred tool costs a name and changes nothing cached. A tool whose server sets that `_meta` key itself keeps the server's choice. Codex and Gemini ignore it. Anything but `true` or `false` is refused at start. |
 
 ## Secrets
 
